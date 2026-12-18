@@ -1,4 +1,3 @@
-
 name: Build Android APK
 
 on:
@@ -39,14 +38,41 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # На runner'е уже предустановлен Android SDK (ANDROID_HOME).
+      # На runner'е уже предустановлен Android SDK ($ANDROID_HOME).
       # Старый пакет 'tools' больше не существует в репозитории Google,
-      # поэтому android-actions/setup-android@v3 падает. Просто принимаем лицензии.
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null
+      # поэтому android-actions/setup-android@v3 падает - его не используем.
+      #
+      # Но папка cmdline-tools/<версия>/bin на runner'е НЕ входит в PATH, и голый
+      # `sdkmanager` падает с "command not found" (код 127). Поэтому находим
+      # sdkmanager по полному пути и добавляем его папку в PATH для следующих шагов.
+      # Ищем по маске, а не жёстко .../latest/..., т.к. образ ubuntu-latest
+      # обновляется (сейчас это Ubuntu 26.04) и раскладка папок может меняться.
+      - name: Find sdkmanager and add it to PATH
+        run: |
+          shopt -s nullglob
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          found=("$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager)
+          if [ ${#found[@]} -eq 0 ]; then
+            echo "::error::sdkmanager не найден в $SDK_ROOT/cmdline-tools"
+            ls -la "$SDK_ROOT" "$SDK_ROOT/cmdline-tools" || true
+            exit 1
+          fi
+          # Если версий несколько - берём "старшую" (папка latest сортируется последней)
+          SDKMANAGER="$(printf '%s\n' "${found[@]}" | sort -V | tail -n 1)"
+          echo "Using $SDKMANAGER"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          dirname "$SDKMANAGER" >> "$GITHUB_PATH"
 
+      # `< <(yes)` вместо `yes |`: статус шага берётся от sdkmanager, а не от `yes`
+      # (тот всегда падает с "Broken pipe", когда sdkmanager перестал читать ввод).
+      - name: Accept Android SDK licenses
+        run: |
+          sdkmanager --sdk_root="$ANDROID_HOME" --licenses < <(yes 2>/dev/null) > /dev/null
+
+      # Вывод не прячем: если лицензии не приняты или пакет не скачался,
+      # причина должна быть видна в логе.
       - name: Ensure SDK components
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null
+        run: sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
